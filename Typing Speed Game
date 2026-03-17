@@ -1,0 +1,231 @@
+import System.IO
+import System.Timeout
+import Control.Monad
+import Control.Concurrent
+import Data.Time.Clock
+import Data.List
+import System.Directory (doesFileExist)
+
+-- COLORS
+green s = "\ESC[32m" ++ s ++ "\ESC[0m"
+red s = "\ESC[31m" ++ s ++ "\ESC[0m"
+
+-- SENTENCES
+easy =
+ ["Functional programming encourages immutability and pure functions",
+  "Haskell supports expressive and concise programming patterns"]
+
+medium =
+ ["Lazy evaluation allows efficient representation of infinite data structures",
+  "Pattern matching and recursion provide elegant algorithmic solutions"]
+
+hard =
+ ["Referential transparency ensures expressions can be replaced with their values safely",
+  "Monadic composition structures effectful computations while preserving purity"]
+
+-- COUNTDOWN WITH SOUND
+countdown 0 = putStrLn "GO!"
+countdown n = do
+ putStrLn ("Starting in " ++ show n)
+ putStr "\BEL"
+ hFlush stdout
+ threadDelay 1000000
+ countdown (n-1)
+
+-- TIMER DISPLAY
+timerDisplay secs =
+ forM_ [secs,secs-1..1] $ \i -> do
+  putStr ("\rTime left: " ++ show i ++ " ")
+  hFlush stdout
+  threadDelay 1000000
+
+-- REALTIME INPUT
+getInputRealtime :: Int -> IO String
+getInputRealtime timeLimit = do
+ hSetBuffering stdin NoBuffering
+ hSetEcho stdin True
+
+ result <- timeout (timeLimit * 1000000) (collect "")
+
+ hSetBuffering stdin LineBuffering
+
+ case result of
+  Nothing -> return ""
+  Just txt -> return txt
+
+collect acc = do
+ c <- getChar
+ if c == '\n'
+  then return acc
+  else do
+   putChar c
+   hFlush stdout
+   collect (acc ++ [c])
+
+-- ACCURACY
+accuracy target typed =
+ let correct = length [() | (a,b) <- zip target typed, a==b]
+     total = length target
+ in (fromIntegral correct / fromIntegral total) * 100
+
+-- WPM
+wpm typed time =
+ let wordsTyped = fromIntegral (length (words typed))
+ in (wordsTyped / time) * 60
+
+-- PROGRESS BAR
+progressBar typed total =
+ replicate typed '#' ++ replicate (max 0 (total-typed)) '-'
+
+-- STAR RATING
+stars score
+ | score >= 70 = "*****"
+ | score >= 50 = "****"
+ | score >= 35 = "***"
+ | score >= 20 = "**"
+ | otherwise = "*"
+-- SCOREBOARD BOX
+printScoreboard scores = do
+ putStrLn "\n+--------------------------------------+"
+ putStrLn "|              SCOREBOARD              |"
+ putStrLn "+---------+----------------------------+"
+ putStrLn "| Round   | WPM                        |"
+ putStrLn "+---------+----------------------------+"
+
+ mapM_ printRow scores
+
+ putStrLn "+---------+----------------------------+"
+
+printRow (r,s) = do
+ let scoreText =
+       if s >= 40
+        then green (show (round s))
+        else red (show (round s))
+ putStrLn ("| " ++ pad (show r) 7 ++ "| " ++ pad scoreText 26 ++ "|")
+
+pad str n = str ++ replicate (n - length str) ' '
+
+-- SAVE LEADERBOARD
+saveLeaderboard name score =
+ appendFile "leaderboard.txt" (name ++ " " ++ show score ++ "\n")
+
+-- SHOW TOP 10 LEADERBOARD
+showTop10 = do
+ fileExists <- doesFileExist "leaderboard.txt"
+
+ if not fileExists
+  then putStrLn "\nNo leaderboard data yet. Play a game first!"
+  else do
+   content <- readFile "leaderboard.txt"
+
+   let entries = map parseLine (lines content)
+   let sorted = take 10 $ reverse $ sortOn snd entries
+
+   putStrLn "\n+----------------------------------+"
+   putStrLn "|            LEADERBOARD           |"
+   putStrLn "+---------+------------------------+"
+   putStrLn "| Name    | WPM                    |"
+   putStrLn "+---------+------------------------+"
+
+   forM_ sorted $ \(n,s) ->
+    putStrLn ("| " ++ pad n 7 ++ "| " ++ pad (show (round s)) 22 ++ "|")
+
+   putStrLn "+---------+------------------------+"
+
+parseLine line =
+ let ws = words line
+ in (head ws, read (ws !! 1) :: Double)
+
+-- GAME ROUND
+playRound r sentences timeLimit = do
+
+ let sentence = sentences !! (r `mod` length sentences)
+
+ putStrLn ("\nRound " ++ show r)
+ putStrLn "Type this sentence:"
+ putStrLn sentence
+
+ countdown 3
+
+ putStrLn ("You have " ++ show timeLimit ++ " seconds")
+
+ start <- getCurrentTime
+
+ _ <- forkIO (timerDisplay timeLimit)
+
+ typed <- getInputRealtime timeLimit
+
+ end <- getCurrentTime
+
+ let timeTaken = realToFrac (diffUTCTime end start)
+ let acc = accuracy sentence typed
+ let speed = wpm typed timeTaken
+
+ putStrLn "\n----- RESULT -----"
+ putStrLn ("Time      : " ++ show timeTaken)
+ putStrLn ("Accuracy  : " ++ show acc ++ "%")
+ putStrLn ("Speed     : " ++ show speed ++ " WPM")
+ putStrLn ("Rating    : " ++ stars speed)
+
+ putStrLn ("Progress  : [" ++ progressBar (length typed) (length sentence) ++ "]")
+
+ return speed
+
+-- START GAME
+startGame = do
+
+ putStrLn "Enter Player Name:"
+ name <- getLine
+
+ putStrLn "\nSelect Difficulty"
+ putStrLn "1 Easy"
+ putStrLn "2 Medium"
+ putStrLn "3 Hard"
+
+ diff <- readLn
+
+ let sentenceList
+       | diff == 1 = easy
+       | diff == 2 = medium
+       | otherwise = hard
+
+ putStrLn "Enter number of rounds:"
+ rounds <- readLn
+
+ putStrLn "Enter time limit per round (seconds):"
+ timeLimit <- readLn
+
+ scores <- forM [1..rounds] (\r -> playRound r sentenceList timeLimit)
+
+ printScoreboard (zip [1..] scores)
+
+ let avg = sum scores / fromIntegral rounds
+
+ putStrLn ("\nAverage WPM : " ++ show avg)
+ putStrLn ("Final Rating: " ++ stars avg)
+
+ saveLeaderboard name avg
+
+ showTop10
+
+-- MENU
+menu = do
+ putStrLn "\n========== TYPING GAME MENU =========="
+ putStrLn "1. Start Game"
+ putStrLn "2. View Leaderboard"
+ putStrLn "3. Exit"
+
+ choice <- getLine
+
+ case choice of
+  "1" -> startGame >> menu
+  "2" -> showTop10 >> menu
+  "3" -> putStrLn "Goodbye!"
+  _   -> putStrLn "Invalid option!" >> menu
+
+-- MAIN
+main = do
+ putStrLn "======================================"
+ putStrLn "         TYPING  SPEED GAME"
+ putStrLn "======================================"
+ menu
